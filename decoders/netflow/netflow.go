@@ -9,6 +9,8 @@ import (
 	"github.com/cloudflare/goflow/v3/decoders/utils"
 )
 
+const IANAIPFIXBITMASK = 0x8000
+
 type FlowBaseTemplateSet map[uint16]map[uint32]map[uint16]interface{}
 
 type NetFlowTemplateSystem interface {
@@ -19,23 +21,34 @@ type NetFlowTemplateSystem interface {
 func DecodeNFv9OptionsTemplateSet(payload *bytes.Buffer) ([]NFv9OptionsTemplateRecord, error) {
 	records := make([]NFv9OptionsTemplateRecord, 0)
 	var err error
-	for payload.Len() >= 4 {
+	for payload.Len() >= 6 {
 		optsTemplateRecord := NFv9OptionsTemplateRecord{}
 		err = utils.BinaryDecoder(payload, &optsTemplateRecord.TemplateId, &optsTemplateRecord.ScopeLength, &optsTemplateRecord.OptionLength)
 		if err != nil {
 			break
 		}
 
+		// Validate that lengths are multiples of 4 (each field is 4 bytes: 2 for type, 2 for length)
+		if optsTemplateRecord.ScopeLength%4 != 0 || optsTemplateRecord.OptionLength%4 != 0 {
+			return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet: invalid length (not multiple of 4).")
+		}
+
 		sizeScope := int(optsTemplateRecord.ScopeLength) / 4
 		sizeOptions := int(optsTemplateRecord.OptionLength) / 4
-		if sizeScope < 0 || sizeOptions < 0 {
-			return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet: negative length.")
+
+		// Check if we have enough data in the payload
+		requiredBytes := sizeScope*4 + sizeOptions*4
+		if payload.Len() < requiredBytes {
+			return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet: insufficient data.")
 		}
 
 		fields := make([]Field, sizeScope)
 		for i := 0; i < sizeScope; i++ {
 			field := Field{}
 			err = utils.BinaryDecoder(payload, &field)
+			if err != nil {
+				return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet scope field.")
+			}
 			fields[i] = field
 		}
 		optsTemplateRecord.Scopes = fields
@@ -44,6 +57,9 @@ func DecodeNFv9OptionsTemplateSet(payload *bytes.Buffer) ([]NFv9OptionsTemplateR
 		for i := 0; i < sizeOptions; i++ {
 			field := Field{}
 			err = utils.BinaryDecoder(payload, &field)
+			if err != nil {
+				return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet option field.")
+			}
 			fields[i] = field
 		}
 		optsTemplateRecord.Options = fields
@@ -57,30 +73,80 @@ func DecodeNFv9OptionsTemplateSet(payload *bytes.Buffer) ([]NFv9OptionsTemplateR
 func DecodeIPFIXOptionsTemplateSet(payload *bytes.Buffer) ([]IPFIXOptionsTemplateRecord, error) {
 	records := make([]IPFIXOptionsTemplateRecord, 0)
 	var err error
-	for payload.Len() >= 4 {
+	
+	// Log first 20 bytes for debugging
+	peekBytes := payload.Bytes()
+	if len(peekBytes) > 20 {
+		peekBytes = peekBytes[:20]
+	}
+	
+	for payload.Len() >= 6 {
+		// Check if we've hit padding (all zeros or template ID < 256)
+		// Padding is used to align to 4-byte boundaries
+		peekHeader := payload.Bytes()
+		if len(peekHeader) >= 2 {
+			templateIdPeek := uint16(peekHeader[0])<<8 | uint16(peekHeader[1])
+			// Template IDs for Options Templates should be >= 256
+			// If we see 0 or very small values, it's likely padding
+			if templateIdPeek < 256 {
+				break
+			}
+		}
+		
 		optsTemplateRecord := IPFIXOptionsTemplateRecord{}
 		err = utils.BinaryDecoder(payload, &optsTemplateRecord.TemplateId, &optsTemplateRecord.FieldCount, &optsTemplateRecord.ScopeFieldCount)
 		if err != nil {
 			break
 		}
 
+		// Validate: ScopeFieldCount should not exceed FieldCount
+		if optsTemplateRecord.ScopeFieldCount > optsTemplateRecord.FieldCount {
+			// We've likely hit padding, stop processing
+			break
+		}
+
+		// Decode scope fields (may include enterprise fields)
 		fields := make([]Field, int(optsTemplateRecord.ScopeFieldCount))
 		for i := 0; i < int(optsTemplateRecord.ScopeFieldCount); i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet scope field.")
+			}
+			
+			// Check for enterprise bit (bit 15)
+			if typeId&IANAIPFIXBITMASK != 0 {
+				// Has enterprise ID - read and skip it (4 bytes)
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet enterprise ID.")
+				}
+			}
+			
+			fields[i] = Field{Type: typeId, Length: length}
 		}
 		optsTemplateRecord.Scopes = fields
 
+		// Decode option fields (may include enterprise fields)
 		optionsSize := int(optsTemplateRecord.FieldCount) - int(optsTemplateRecord.ScopeFieldCount)
-		if optionsSize < 0 {
-			return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet: negative length.")
-		}
 		fields = make([]Field, optionsSize)
 		for i := 0; i < optionsSize; i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet option field.")
+			}
+			
+			// Check for enterprise bit (bit 15)
+			if typeId&IANAIPFIXBITMASK != 0 {
+				// Has enterprise ID - read and skip it (4 bytes)
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet enterprise ID.")
+				}
+			}
+			
+			fields[i] = Field{Type: typeId, Length: length}
 		}
 		optsTemplateRecord.Options = fields
 
@@ -95,8 +161,7 @@ func DecodeTemplateSet(payload *bytes.Buffer) ([]TemplateRecord, error) {
 	var err error
 	for payload.Len() >= 4 {
 		templateRecord := TemplateRecord{}
-		err = utils.BinaryDecoder(payload, &templateRecord.TemplateId, &templateRecord.FieldCount)
-		if err != nil {
+		if err = utils.BinaryDecoder(payload, &templateRecord.TemplateId, &templateRecord.FieldCount); err != nil {
 			break
 		}
 
@@ -104,17 +169,45 @@ func DecodeTemplateSet(payload *bytes.Buffer) ([]TemplateRecord, error) {
 			return records, NewErrorDecodingNetFlow("Error decoding TemplateSet: zero count.")
 		}
 
-		fields := make([]Field, int(templateRecord.FieldCount))
+		fields := make([]interface{}, int(templateRecord.FieldCount))
 		for i := 0; i < int(templateRecord.FieldCount); i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return nil, err
+			}
+			if typeId&IANAIPFIXBITMASK != 0 { //TODO:: decide if this is IPFIX or not some other way
+				//has enterpise ID
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return nil, err
+				}
+				fields[i] = IPFIXTemplateField{Field: Field{Type: typeId, Length: length}, EnterpriseID: enterpriseId}
+				continue
+			}
+			fields[i] = Field{Type: typeId, Length: length}
 		}
 		templateRecord.Fields = fields
 		records = append(records, templateRecord)
 	}
 
 	return records, nil
+}
+func GetMinTemplateSize(template []interface{}) int {
+	sum := 0
+	for _, tf := range template {
+		switch templateField := tf.(type) {
+		case Field:
+			sum += int(templateField.Length)
+		case IPFIXTemplateField:
+			if templateField.Length == 0xFFFF {
+				sum++
+			} else {
+				sum += int(templateField.Length)
+			}
+		}
+	}
+	return sum
 }
 
 func GetTemplateSize(template []Field) int {
@@ -131,7 +224,32 @@ func DecodeDataSetUsingFields(payload *bytes.Buffer, listFields []Field) []DataF
 		dataFields := make([]DataField, len(listFields))
 
 		for i, templateField := range listFields {
-			value := payload.Next(int(templateField.Length))
+			fieldLength := int(templateField.Length)
+
+if fieldLength == 0xFFFF {
+    if payload.Len() < 1 {
+        return []DataField{}
+    }
+
+    first := int(payload.Next(1)[0])
+
+    if first < 255 {
+        fieldLength = first
+    } else {
+        if payload.Len() < 2 {
+            return []DataField{}
+        }
+
+        ext := payload.Next(2)
+        fieldLength = int(binary.BigEndian.Uint16(ext))
+    }
+}
+
+if fieldLength > payload.Len() {
+    fieldLength = payload.Len()
+}
+
+value := payload.Next(fieldLength)
 			nfvalue := DataField{
 				Type:  templateField.Type,
 				Value: value,
@@ -227,16 +345,46 @@ func DecodeOptionsDataSet(payload *bytes.Buffer, listFieldsScopes, listFieldsOpt
 	return records, nil
 }
 
-func DecodeDataSet(payload *bytes.Buffer, listFields []Field) ([]DataRecord, error) {
+func DecodeDataSet(payload *bytes.Buffer, listFields []interface{}) ([]DataRecord, error) {
 	records := make([]DataRecord, 0)
 
-	listFieldsSize := GetTemplateSize(listFields)
+	listFieldsSize := GetMinTemplateSize(listFields)
 	for payload.Len() >= listFieldsSize {
-		payloadLim := bytes.NewBuffer(payload.Next(listFieldsSize))
-		values := DecodeDataSetUsingFields(payloadLim, listFields)
+		dataFields := make([]DataField, len(listFields))
 
+		for i, tf := range listFields {
+			switch templateField := tf.(type) {
+			case Field:
+				length := int(templateField.Length)
+				value := payload.Next(length)
+				nfvalue := DataField{
+					Type:  templateField.Type,
+					Value: value,
+				}
+				dataFields[i] = nfvalue
+			case IPFIXTemplateField:
+				length := templateField.Length
+				if templateField.Length == 0xFFFF {
+					lengthbuf := payload.Next(1)
+					if lengthbuf[0] == 0xFF {
+						//read longer length
+						lengthbuf = payload.Next(2)
+						length = uint16(int(lengthbuf[0])*256 + int(lengthbuf[1]))
+					} else {
+						length = uint16(lengthbuf[0])
+					}
+				}
+				value := payload.Next(int(length))
+				nfvalue := DataField{
+					Type:   templateField.Type,
+					Value:  value,
+					Length: templateField.Length,
+				}
+				dataFields[i] = nfvalue
+			}
+		}
 		record := DataRecord{
-			Values: values,
+			Values: dataFields,
 		}
 
 		records = append(records, record)
