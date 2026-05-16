@@ -28,25 +28,57 @@ func DecodeNFv9OptionsTemplateSet(payload *bytes.Buffer) ([]NFv9OptionsTemplateR
 			break
 		}
 
-		sizeScope := int(optsTemplateRecord.ScopeLength) / 4
-		sizeOptions := int(optsTemplateRecord.OptionLength) / 4
-		if sizeScope < 0 || sizeOptions < 0 {
+		if optsTemplateRecord.ScopeLength < 0 || optsTemplateRecord.OptionLength < 0 {
 			return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet: negative length.")
 		}
 
-		fields := make([]Field, sizeScope)
-		for i := 0; i < sizeScope; i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+		// Read scope fields
+		fields := make([]interface{}, 0)
+		bytesRead := 0
+		for bytesRead < int(optsTemplateRecord.ScopeLength) {
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding NFv9 OptionsTemplateSet scope field: %v", err))
+			}
+			bytesRead += 4 // Type (2 bytes) + Length (2 bytes)
+			
+			if typeId&IANAIPFIXBITMASK != 0 {
+				// Has enterprise ID
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding NFv9 scope enterprise number: %v", err))
+				}
+				bytesRead += 4
+				fields = append(fields, IPFIXTemplateField{Field: Field{Type: typeId, Length: length}, EnterpriseID: enterpriseId})
+			} else {
+				fields = append(fields, Field{Type: typeId, Length: length})
+			}
 		}
 		optsTemplateRecord.Scopes = fields
 
-		fields = make([]Field, sizeOptions)
-		for i := 0; i < sizeOptions; i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+		// Read option fields
+		fields = make([]interface{}, 0)
+		bytesRead = 0
+		for bytesRead < int(optsTemplateRecord.OptionLength) {
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding NFv9 OptionsTemplateSet option field: %v", err))
+			}
+			bytesRead += 4 // Type (2 bytes) + Length (2 bytes)
+			
+			if typeId&IANAIPFIXBITMASK != 0 {
+				// Has enterprise ID
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding NFv9 option enterprise number: %v", err))
+				}
+				bytesRead += 4
+				fields = append(fields, IPFIXTemplateField{Field: Field{Type: typeId, Length: length}, EnterpriseID: enterpriseId})
+			} else {
+				fields = append(fields, Field{Type: typeId, Length: length})
+			}
 		}
 		optsTemplateRecord.Options = fields
 
@@ -66,11 +98,24 @@ func DecodeIPFIXOptionsTemplateSet(payload *bytes.Buffer) ([]IPFIXOptionsTemplat
 			break
 		}
 
-		fields := make([]Field, int(optsTemplateRecord.ScopeFieldCount))
+		// Read scope fields
+		fields := make([]interface{}, int(optsTemplateRecord.ScopeFieldCount))
 		for i := 0; i < int(optsTemplateRecord.ScopeFieldCount); i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding IPFIX OptionsTemplateSet scope field: %v", err))
+			}
+			if typeId&IANAIPFIXBITMASK != 0 {
+				// Has enterprise ID
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding IPFIX scope enterprise number: %v", err))
+				}
+				fields[i] = IPFIXTemplateField{Field: Field{Type: typeId, Length: length}, EnterpriseID: enterpriseId}
+			} else {
+				fields[i] = Field{Type: typeId, Length: length}
+			}
 		}
 		optsTemplateRecord.Scopes = fields
 
@@ -78,11 +123,25 @@ func DecodeIPFIXOptionsTemplateSet(payload *bytes.Buffer) ([]IPFIXOptionsTemplat
 		if optionsSize < 0 {
 			return records, NewErrorDecodingNetFlow("Error decoding OptionsTemplateSet: negative length.")
 		}
-		fields = make([]Field, optionsSize)
+		
+		// Read option fields
+		fields = make([]interface{}, optionsSize)
 		for i := 0; i < optionsSize; i++ {
-			field := Field{}
-			err = utils.BinaryDecoder(payload, &field)
-			fields[i] = field
+			var typeId, length uint16
+			if err := utils.BinaryDecoder(payload, &typeId, &length); err != nil {
+				return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding IPFIX OptionsTemplateSet option field: %v", err))
+			}
+			if typeId&IANAIPFIXBITMASK != 0 {
+				// Has enterprise ID
+				typeId = typeId &^ IANAIPFIXBITMASK
+				var enterpriseId uint32
+				if err := utils.BinaryDecoder(payload, &enterpriseId); err != nil {
+					return nil, NewErrorDecodingNetFlow(fmt.Sprintf("Error decoding IPFIX option enterprise number: %v", err))
+				}
+				fields[i] = IPFIXTemplateField{Field: Field{Type: typeId, Length: length}, EnterpriseID: enterpriseId}
+			} else {
+				fields[i] = Field{Type: typeId, Length: length}
+			}
 		}
 		optsTemplateRecord.Options = fields
 
@@ -172,6 +231,42 @@ func DecodeDataSetUsingFields(payload *bytes.Buffer, listFields []Field) []DataF
 	return []DataField{}
 }
 
+func DecodeDataSetUsingFieldsInterface(payload *bytes.Buffer, listFields []interface{}) []DataField {
+	minSize := GetMinTemplateSize(listFields)
+	for payload.Len() >= minSize {
+		dataFields := make([]DataField, len(listFields))
+
+		for i, tf := range listFields {
+			var templateField Field
+			switch field := tf.(type) {
+			case Field:
+				templateField = field
+			case IPFIXTemplateField:
+				templateField = field.Field
+			}
+			
+			length := int(templateField.Length)
+			if templateField.Length == 0xFFFF {
+				// Variable length field
+				var varLength uint8
+				if err := utils.BinaryDecoder(payload, &varLength); err != nil {
+					return []DataField{}
+				}
+				length = int(varLength)
+			}
+			
+			value := payload.Next(length)
+			nfvalue := DataField{
+				Type:  templateField.Type,
+				Value: value,
+			}
+			dataFields[i] = nfvalue
+		}
+		return dataFields
+	}
+	return []DataField{}
+}
+
 type ErrorTemplateNotFound struct {
 	version      uint16
 	obsDomainId  uint32
@@ -245,6 +340,28 @@ func DecodeOptionsDataSet(payload *bytes.Buffer, listFieldsScopes, listFieldsOpt
 		scopeValues := DecodeDataSetUsingFields(payloadLim, listFieldsScopes)
 		payloadLim = bytes.NewBuffer(payload.Next(listFieldsOptionSize))
 		optionValues := DecodeDataSetUsingFields(payloadLim, listFieldsOption)
+
+		record := OptionsDataRecord{
+			ScopesValues:  scopeValues,
+			OptionsValues: optionValues,
+		}
+
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+func DecodeOptionsDataSetInterface(payload *bytes.Buffer, listFieldsScopes, listFieldsOption []interface{}) ([]OptionsDataRecord, error) {
+	records := make([]OptionsDataRecord, 0)
+
+	listFieldsScopesSize := GetMinTemplateSize(listFieldsScopes)
+	listFieldsOptionSize := GetMinTemplateSize(listFieldsOption)
+
+	for payload.Len() >= listFieldsScopesSize+listFieldsOptionSize {
+		payloadLim := bytes.NewBuffer(payload.Next(listFieldsScopesSize))
+		scopeValues := DecodeDataSetUsingFieldsInterface(payloadLim, listFieldsScopes)
+		payloadLim = bytes.NewBuffer(payload.Next(listFieldsOptionSize))
+		optionValues := DecodeDataSetUsingFieldsInterface(payloadLim, listFieldsOption)
 
 		record := OptionsDataRecord{
 			ScopesValues:  scopeValues,
@@ -499,7 +616,7 @@ func DecodeMessage(payload *bytes.Buffer, templates NetFlowTemplateSystem) (inte
 					}
 					flowSet = datafs
 				case IPFIXOptionsTemplateRecord:
-					records, err := DecodeOptionsDataSet(dataReader, templatec.Scopes, templatec.Options)
+					records, err := DecodeOptionsDataSetInterface(dataReader, templatec.Scopes, templatec.Options)
 					if err != nil {
 						return returnItem, err
 					}
@@ -510,7 +627,7 @@ func DecodeMessage(payload *bytes.Buffer, templates NetFlowTemplateSystem) (inte
 					}
 					flowSet = datafs
 				case NFv9OptionsTemplateRecord:
-					records, err := DecodeOptionsDataSet(dataReader, templatec.Scopes, templatec.Options)
+					records, err := DecodeOptionsDataSetInterface(dataReader, templatec.Scopes, templatec.Options)
 					if err != nil {
 						return returnItem, err
 					}
