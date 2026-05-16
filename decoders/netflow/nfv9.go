@@ -120,8 +120,8 @@ type NFv9OptionsTemplateRecord struct {
 	TemplateId   uint16
 	ScopeLength  uint16
 	OptionLength uint16
-	Scopes       []Field
-	Options      []Field
+	Scopes       []interface{}
+	Options      []interface{}
 }
 
 func NFv9TypeToString(typeId uint16) string {
@@ -268,14 +268,24 @@ func (flowSet NFv9OptionsTemplateFlowSet) String(TypeToString func(uint16) strin
 		str += fmt.Sprintf("            OptionLength: %v\n", record.OptionLength)
 		str += fmt.Sprintf("            Scopes (%v):\n", len(record.Scopes))
 
-		for k, field := range record.Scopes {
-			str += fmt.Sprintf("            - %v. %v (%v): %v\n", k, NFv9ScopeToString(field.Type), field.Type, field.Length)
+		for k, tf := range record.Scopes {
+			switch field := tf.(type) {
+			case Field:
+				str += fmt.Sprintf("            - %v. %v (%v): %v\n", k, NFv9ScopeToString(field.Type), field.Type, field.Length)
+			case IPFIXTemplateField:
+				str += fmt.Sprintf("            - %v. %v (%v): %v [Enterprise: %v]\n", k, NFv9ScopeToString(field.Type), field.Type, field.Length, field.EnterpriseID)
+			}
 		}
 
 		str += fmt.Sprintf("            Options (%v):\n", len(record.Options))
 
-		for k, field := range record.Options {
-			str += fmt.Sprintf("            - %v. %v (%v): %v\n", k, TypeToString(field.Type), field.Type, field.Length)
+		for k, tf := range record.Options {
+			switch field := tf.(type) {
+			case Field:
+				str += fmt.Sprintf("            - %v. %v (%v): %v\n", k, TypeToString(field.Type), field.Type, field.Length)
+			case IPFIXTemplateField:
+				str += fmt.Sprintf("            - %v. %v (%v): %v [Enterprise: %v]\n", k, TypeToString(field.Type), field.Type, field.Length, field.EnterpriseID)
+			}
 		}
 	}
 
